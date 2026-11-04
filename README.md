@@ -89,3 +89,7 @@ checkov --config-file .checkov.yaml
 | `alert_email` | empty | Adds an email subscription to the SNS topic |
 | `schedule_expression` | `rate(5 minutes)` | How often the checker runs |
 | `use_localstack` | `false` | Use LocalStack and fake credentials |
+
+## License
+
+[Apache 2.0](LICENSE). Copyright 2026 Abhirup Khan.
