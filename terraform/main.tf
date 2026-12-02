@@ -2,8 +2,17 @@
 # and publishes a metric. A CloudWatch alarm on that metric notifies an SNS topic.
 
 # ---------- Report storage ----------
+# S3 bucket names are global across every AWS account, not per account or per region, so
+# "iacmon-reports" is almost certainly taken: the first thing anyone cloning this repo saw
+# was terraform apply failing with BucketAlreadyExists, on the default settings, before they
+# had changed anything. The suffix makes the name theirs. It is kept out of the prefix so the
+# bucket is still recognisable in a console listing.
+resource "random_id" "bucket_suffix" {
+  byte_length = 4
+}
+
 resource "aws_s3_bucket" "reports" {
-  bucket        = "${var.name_prefix}-reports"
+  bucket        = "${var.name_prefix}-reports-${random_id.bucket_suffix.hex}"
   force_destroy = true
 }
 

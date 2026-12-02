@@ -100,3 +100,15 @@ def test_the_alarm_still_treats_a_silent_checker_as_a_failure():
     alarm = _alarm()
     assert clean(alarm["treat_missing_data"]) == "breaching"
     assert int(alarm["evaluation_periods"]) == 1
+
+
+def test_the_report_bucket_name_is_made_unique():
+    # S3 bucket names are global across every AWS account, so a fixed "iacmon-reports" is
+    # almost certainly taken and terraform apply failed on the default settings.
+    merged = load_all()
+    bucket = None
+    for block in merged.get("resource", []):
+        if "aws_s3_bucket" in block:
+            bucket = next(iter(block["aws_s3_bucket"].values()))["bucket"]
+    assert bucket is not None, "no S3 bucket found"
+    assert "random_id" in str(bucket), f"bucket name needs a unique suffix: {bucket}"
