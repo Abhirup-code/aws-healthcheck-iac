@@ -100,3 +100,25 @@ def test_the_report_carries_the_cause_and_the_time(env, monkeypatch):
 def test_a_clean_run_records_no_alert(env, monkeypatch):
     _, _, s3 = run(monkeypatch, failed=0)
     assert json.loads(s3.calls[0]["Body"].decode())["alert"] is None
+
+
+@pytest.mark.parametrize("missing", ["TARGETS", "REPORT_BUCKET"])
+def test_a_missing_setting_says_what_is_missing(monkeypatch, missing):
+    # It used to be a bare "KeyError: 'REPORT_BUCKET'" in the log.
+    monkeypatch.setenv("TARGETS", json.dumps([{"name": "a", "url": "http://a"}]))
+    monkeypatch.setenv("REPORT_BUCKET", "b")
+    monkeypatch.delenv(missing)
+    with pytest.raises(RuntimeError) as caught:
+        lambda_handler.handler({}, None, cloudwatch=FakeCW(), s3=FakeS3())
+    assert missing in str(caught.value) and "main.tf" in str(caught.value)
+
+
+def test_the_bucket_is_checked_before_the_checks_run(monkeypatch):
+    """No point spending thirty seconds of checks on a report with nowhere to go."""
+    ran = []
+    monkeypatch.setattr(lambda_handler, "run_checks", lambda targets: ran.append(targets) or [])
+    monkeypatch.setenv("TARGETS", json.dumps([{"name": "a", "url": "http://a"}]))
+    monkeypatch.delenv("REPORT_BUCKET", raising=False)
+    with pytest.raises(RuntimeError):
+        lambda_handler.handler({}, None, cloudwatch=FakeCW(), s3=FakeS3())
+    assert ran == []

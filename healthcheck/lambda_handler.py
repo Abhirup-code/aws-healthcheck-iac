@@ -22,10 +22,25 @@ def _boto_client(name: str):
     return boto3.client(name, endpoint_url=os.environ.get("AWS_ENDPOINT_URL") or None)
 
 
+# Terraform sets both of these, so a KeyError here means the function was invoked some other
+# way: by hand in the console, by a test harness, or from a half-applied stack. "KeyError:
+# 'REPORT_BUCKET'" in a CloudWatch log line tells that reader nothing about what to set or
+# where it normally comes from, and it is the first thing anyone sees when they try the
+# function on its own.
+def _required(name: str) -> str:
+    try:
+        return os.environ[name]
+    except KeyError:
+        raise RuntimeError(
+            f"{name} is not set. Terraform sets it on the function "
+            f"(see terraform/main.tf); set it by hand to run the handler outside the stack."
+        ) from None
+
+
 def handler(event, context, cloudwatch=None, s3=None, now=None):
-    targets = parse_targets(os.environ["TARGETS"])
+    targets = parse_targets(_required("TARGETS"))
     namespace = os.environ.get("METRIC_NAMESPACE", "CloudIacMonitoring")
-    bucket = os.environ["REPORT_BUCKET"]
+    bucket = _required("REPORT_BUCKET")
 
     results = run_checks(targets)
     summary = summarize(results)
