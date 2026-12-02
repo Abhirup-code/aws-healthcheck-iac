@@ -5,8 +5,14 @@ import json
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from typing import Callable, Iterable, Optional
+
+# Checks are network waits, so they overlap well even on a 128 MB Lambda. Eight at a time is
+# enough to keep the worst case inside the function timeout for any sensible target list,
+# without opening so many sockets that the targets see the checker as a burst of traffic.
+MAX_WORKERS = 8
 
 
 @dataclass
@@ -80,8 +86,19 @@ def check_target(
     return CheckResult(target.name, target.url, ok, status, latency, error)
 
 
-def run_checks(targets: Iterable[Target], **kwargs) -> list[CheckResult]:
-    return [check_target(t, **kwargs) for t in targets]
+def run_checks(targets: Iterable[Target], max_workers: int = MAX_WORKERS, **kwargs) -> list[CheckResult]:
+    """Check every target, overlapping the waiting. Results keep the order of the input.
+
+    These ran one after another, so the worst case was the number of targets times the
+    timeout. Seven unreachable targets at the default five second timeout took 35 seconds
+    against a Lambda configured for 30, and a function killed by its timeout publishes no
+    metric and writes no report: the one run that had the most to say said nothing at all.
+    """
+    targets = list(targets)
+    if len(targets) < 2:
+        return [check_target(t, **kwargs) for t in targets]
+    with ThreadPoolExecutor(max_workers=min(max_workers, len(targets))) as pool:
+        return list(pool.map(lambda t: check_target(t, **kwargs), targets))
 
 
 def summarize(results: list[CheckResult]) -> dict:

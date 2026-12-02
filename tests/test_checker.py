@@ -185,3 +185,47 @@ def test_real_server_down():
     # port 1 is not listening
     r = check_target(Target("down", "http://127.0.0.1:1/"), timeout=1)
     assert not r.ok and r.status_code is None
+
+
+def test_checks_overlap_instead_of_queueing():
+    """Seven unreachable targets used to take seven timeouts, which outlasts the Lambda."""
+    import time as _time
+
+    from healthcheck.checker import Target, run_checks
+
+    def hang(url, timeout=5.0):
+        _time.sleep(0.4)
+        raise TimeoutError("timed out")
+
+    targets = [Target(f"t{i}", f"http://t{i}.invalid") for i in range(7)]
+    start = _time.monotonic()
+    results = run_checks(targets, opener=hang, timeout=0.4)
+    elapsed = _time.monotonic() - start
+
+    assert len(results) == 7 and not any(r.ok for r in results)
+    assert elapsed < 1.5, f"took {elapsed:.1f}s, so the checks are still queueing"
+
+
+def test_results_keep_the_order_of_the_targets():
+    from healthcheck.checker import Target, run_checks
+
+    def by_name(url, timeout=5.0):
+        import time as _time
+
+        _time.sleep(0.05 if url.endswith("0") else 0.0)  # the first one answers last
+        return FakeResponse(200)
+
+    targets = [Target(f"t{i}", f"http://host/{i}") for i in range(5)]
+    assert [r.name for r in run_checks(targets, opener=by_name)] == [f"t{i}" for i in range(5)]
+
+
+def test_a_single_target_still_works():
+    from healthcheck.checker import Target, run_checks
+
+    assert len(run_checks([Target("one", "http://a")], opener=lambda u, timeout=5.0: FakeResponse(200))) == 1
+
+
+def test_no_targets_is_an_empty_list():
+    from healthcheck.checker import run_checks
+
+    assert run_checks([]) == []
