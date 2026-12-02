@@ -77,3 +77,61 @@ def test_localstack_is_off_by_default():
             default = default[0] if isinstance(default, list) else default
             assert default is False or str(default).lower() == "false"
     assert found, "use_localstack variable not found"
+
+
+def _alarm():
+    for block in load_all().get("resource", []):
+        if "aws_cloudwatch_metric_alarm" in block:
+            return next(iter(block["aws_cloudwatch_metric_alarm"].values()))
+    raise AssertionError("no metric alarm found")
+
+
+def test_the_alarm_period_is_derived_from_the_schedule():
+    # It used to be a literal 300, the same as the schedule interval. EventBridge does not
+    # fire on CloudWatch period boundaries, so windows drifted: one got two datapoints and
+    # the next got none, and an empty window is treated as breaching. A healthy stack paged.
+    period = str(_alarm()["period"])
+    assert "local.alarm_period_seconds" in period, (
+        f"the alarm period should follow the schedule, not be hard-coded: {period}"
+    )
+
+
+def test_the_alarm_still_treats_a_silent_checker_as_a_failure():
+    alarm = _alarm()
+    assert clean(alarm["treat_missing_data"]) == "breaching"
+    assert int(alarm["evaluation_periods"]) == 1
+
+
+def test_the_report_bucket_name_is_made_unique():
+    # S3 bucket names are global across every AWS account, so a fixed "iacmon-reports" is
+    # almost certainly taken and terraform apply failed on the default settings.
+    merged = load_all()
+    bucket = None
+    for block in merged.get("resource", []):
+        if "aws_s3_bucket" in block:
+            bucket = next(iter(block["aws_s3_bucket"].values()))["bucket"]
+    assert bucket is not None, "no S3 bucket found"
+    assert "random_id" in str(bucket), f"bucket name needs a unique suffix: {bucket}"
+
+
+def _variable(name):
+    for block in load_all().get("variable", []):
+        if name in block:
+            return block[name]
+    raise AssertionError(f"variable {name} not found")
+
+
+@pytest.mark.parametrize("name", ["targets", "schedule_expression", "alert_email", "name_prefix"])
+def test_the_risky_variables_are_validated(name):
+    """Each of these used to apply cleanly and fail later: at the end of the apply, or in
+    the Lambda on every run afterwards. Terraform can catch all of them in a second."""
+    assert _variable(name).get("validation"), f"variable {name} accepts anything"
+
+
+def test_every_validation_explains_itself():
+    for block in load_all().get("variable", []):
+        for name, body in block.items():
+            for rule in body.get("validation", []):
+                message = clean(rule.get("error_message", ""))
+                assert message.endswith("."), f"{name}: error_message is not a sentence"
+                assert len(message) > 30, f"{name}: error_message says too little: {message!r}"

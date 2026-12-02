@@ -74,3 +74,51 @@ def test_bad_targets_env_raises(monkeypatch):
     monkeypatch.setenv("REPORT_BUCKET", "b")
     with pytest.raises(ValueError):
         lambda_handler.handler({}, None, cloudwatch=FakeCW(), s3=FakeS3())
+
+
+
+def test_a_failing_run_logs_which_target_failed(env, monkeypatch, capsys):
+    """The alarm pages on a count. The log has to carry the cause."""
+    run(monkeypatch, failed=1)
+    logged = capsys.readouterr().out
+    assert "1 of 2 health checks failed" in logged
+    assert "a (http://a): boom" in logged
+
+
+def test_a_passing_run_says_so_rather_than_nothing(env, monkeypatch, capsys):
+    run(monkeypatch, failed=0)
+    assert "all 2 health checks passed" in capsys.readouterr().out
+
+
+def test_the_report_carries_the_cause_and_the_time(env, monkeypatch):
+    _, _, s3 = run(monkeypatch, failed=1)
+    body = json.loads(s3.calls[0]["Body"].decode())
+    assert "a (http://a): boom" in body["alert"]
+    assert body["checked_at"] == "2026-01-02T03:04:05+00:00"
+
+
+def test_a_clean_run_records_no_alert(env, monkeypatch):
+    _, _, s3 = run(monkeypatch, failed=0)
+    assert json.loads(s3.calls[0]["Body"].decode())["alert"] is None
+
+
+@pytest.mark.parametrize("missing", ["TARGETS", "REPORT_BUCKET"])
+def test_a_missing_setting_says_what_is_missing(monkeypatch, missing):
+    # It used to be a bare "KeyError: 'REPORT_BUCKET'" in the log.
+    monkeypatch.setenv("TARGETS", json.dumps([{"name": "a", "url": "http://a"}]))
+    monkeypatch.setenv("REPORT_BUCKET", "b")
+    monkeypatch.delenv(missing)
+    with pytest.raises(RuntimeError) as caught:
+        lambda_handler.handler({}, None, cloudwatch=FakeCW(), s3=FakeS3())
+    assert missing in str(caught.value) and "main.tf" in str(caught.value)
+
+
+def test_the_bucket_is_checked_before_the_checks_run(monkeypatch):
+    """No point spending thirty seconds of checks on a report with nowhere to go."""
+    ran = []
+    monkeypatch.setattr(lambda_handler, "run_checks", lambda targets: ran.append(targets) or [])
+    monkeypatch.setenv("TARGETS", json.dumps([{"name": "a", "url": "http://a"}]))
+    monkeypatch.delenv("REPORT_BUCKET", raising=False)
+    with pytest.raises(RuntimeError):
+        lambda_handler.handler({}, None, cloudwatch=FakeCW(), s3=FakeS3())
+    assert ran == []

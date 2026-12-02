@@ -27,6 +27,10 @@ class FakeResponse:
         return False
 
 
+def no_wait(_seconds):
+    """Skip the pause between a failed connection and its retry."""
+
+
 def opener_returning(status):
     return lambda url, timeout: FakeResponse(status)
 
@@ -89,7 +93,8 @@ def test_connection_error_reported():
     def opener(url, timeout):
         raise urllib.error.URLError("refused")
 
-    r = check_target(Target("a", "http://a"), opener=opener, clock=ticking_clock(0.01))
+    # no_wait, because this test is about the message, not about the pause before the retry
+    r = check_target(Target("a", "http://a"), opener=opener, clock=ticking_clock(0.01), sleep=no_wait)
     assert not r.ok and r.status_code is None and "refused" in r.error
 
 
@@ -97,7 +102,7 @@ def test_timeout_reported():
     def opener(url, timeout):
         raise TimeoutError("timed out")
 
-    r = check_target(Target("a", "http://a"), opener=opener, clock=ticking_clock(0.01))
+    r = check_target(Target("a", "http://a"), opener=opener, clock=ticking_clock(0.01), sleep=no_wait)
     assert not r.ok and "TimeoutError" in r.error
 
 
@@ -185,3 +190,146 @@ def test_real_server_down():
     # port 1 is not listening
     r = check_target(Target("down", "http://127.0.0.1:1/"), timeout=1)
     assert not r.ok and r.status_code is None
+
+
+def test_checks_overlap_instead_of_queueing():
+    """Seven unreachable targets used to take seven timeouts, which outlasts the Lambda."""
+    import time as _time
+
+    from healthcheck.checker import Target, run_checks
+
+    def hang(url, timeout=5.0):
+        _time.sleep(0.4)
+        raise TimeoutError("timed out")
+
+    targets = [Target(f"t{i}", f"http://t{i}.invalid") for i in range(7)]
+    start = _time.monotonic()
+    results = run_checks(targets, opener=hang, timeout=0.4, retries=0)
+    elapsed = _time.monotonic() - start
+
+    assert len(results) == 7 and not any(r.ok for r in results)
+    assert elapsed < 1.5, f"took {elapsed:.1f}s, so the checks are still queueing"
+
+
+def test_results_keep_the_order_of_the_targets():
+    from healthcheck.checker import Target, run_checks
+
+    def by_name(url, timeout=5.0):
+        import time as _time
+
+        _time.sleep(0.05 if url.endswith("0") else 0.0)  # the first one answers last
+        return FakeResponse(200)
+
+    targets = [Target(f"t{i}", f"http://host/{i}") for i in range(5)]
+    assert [r.name for r in run_checks(targets, opener=by_name)] == [f"t{i}" for i in range(5)]
+
+
+def test_a_single_target_still_works():
+    from healthcheck.checker import Target, run_checks
+
+    assert len(run_checks([Target("one", "http://a")], opener=lambda u, timeout=5.0: FakeResponse(200))) == 1
+
+
+def test_no_targets_is_an_empty_list():
+    from healthcheck.checker import run_checks
+
+    assert run_checks([]) == []
+
+
+def test_a_connection_that_never_completed_is_tried_again():
+    # The alarm fires on one bad run, so a single dropped packet used to page someone about
+    # a service that was healthy again before the phone stopped buzzing.
+    tries = []
+
+    def flaky(url, timeout):
+        tries.append(url)
+        if len(tries) == 1:
+            raise urllib.error.URLError("refused")
+        return FakeResponse(200)
+
+    r = check_target(Target("a", "http://a"), opener=flaky, clock=ticking_clock(0.01), sleep=no_wait)
+    assert r.ok and r.attempts == 2
+
+
+def test_a_wrong_status_is_not_retried():
+    # The server answered. Asking again would only hide the answer.
+    tries = []
+
+    def five_hundred(url, timeout):
+        tries.append(url)
+        raise urllib.error.HTTPError(url, 500, "boom", {}, None)
+
+    r = check_target(Target("a", "http://a"), opener=five_hundred, clock=ticking_clock(0.01), sleep=no_wait)
+    assert not r.ok and r.attempts == 1 and len(tries) == 1
+
+
+def test_a_slow_response_is_not_retried():
+    r = check_target(
+        Target("a", "http://a", max_latency_ms=5),
+        opener=opener_returning(200),
+        clock=ticking_clock(1.0),
+        sleep=no_wait,
+    )
+    assert not r.ok and "too slow" in r.error and r.attempts == 1
+
+
+def test_retrying_can_be_turned_off():
+    tries = []
+
+    def refused(url, timeout):
+        tries.append(url)
+        raise urllib.error.URLError("refused")
+
+    r = check_target(Target("a", "http://a"), opener=refused, clock=ticking_clock(0.01),
+                     retries=0, sleep=no_wait)
+    assert not r.ok and r.attempts == 1 and len(tries) == 1
+
+
+def test_a_target_that_is_down_gives_up_after_the_retry():
+    tries = []
+
+    def refused(url, timeout):
+        tries.append(url)
+        raise urllib.error.URLError("refused")
+
+    r = check_target(Target("a", "http://a"), opener=refused, clock=ticking_clock(0.01), sleep=no_wait)
+    assert not r.ok and r.attempts == 2 and len(tries) == 2
+
+
+@pytest.mark.parametrize("field,value", [
+    ("expected_status", "two hundred"),
+    ("max_latency_ms", "soon"),
+    ("max_latency_ms", None),
+    ("expected_status", [200]),
+])
+def test_a_bad_number_names_the_target_and_the_field(field, value):
+    # It used to be "invalid literal for int() with base 10: 'soon'", which says neither
+    # which target nor which field, in a list that usually holds ten of them.
+    raw = json.dumps([{"name": "checkout-api", "url": "https://x", field: value}])
+    with pytest.raises(ValueError) as caught:
+        parse_targets(raw)
+    message = str(caught.value)
+    assert "checkout-api" in message and field in message
+
+
+@pytest.mark.parametrize("field,value,limit", [
+    ("expected_status", 99, "between 100 and 599"),
+    ("expected_status", 600, "between 100 and 599"),
+    ("max_latency_ms", 0, "between 1 and"),
+    ("max_latency_ms", -5, "between 1 and"),
+])
+def test_a_number_outside_its_range_is_refused(field, value, limit):
+    raw = json.dumps([{"name": "api", "url": "https://x", field: value}])
+    with pytest.raises(ValueError) as caught:
+        parse_targets(raw)
+    assert limit in str(caught.value)
+
+
+def test_ordinary_targets_still_parse():
+    raw = json.dumps([
+        {"name": "a", "url": "https://a"},
+        {"name": "b", "url": "https://b", "expected_status": 301, "max_latency_ms": 500},
+    ])
+    targets = parse_targets(raw)
+    assert [t.expected_status for t in targets] == [200, 301]
+    assert [t.max_latency_ms for t in targets] == [2000, 500]

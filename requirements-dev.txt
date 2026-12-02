@@ -1,2 +1,10 @@
-pytest>=8.0
-python-hcl2>=4.3
+# Pinned, not floors. CI installs this file on every run, so a floor means the
+# suite can change on a day nobody touched the repo: the only signal is a red
+# build on an unrelated pull request.
+#
+# python-hcl2 8.1 is a real floor, not a guess. The grammar in 7.3.1 and below
+# raises KeyError: 'QMARK' on a chained conditional, which is what derives the
+# alarm period in terraform/main.tf, so the declared >=4.3 failed 13 of these
+# tests. Measured: 4.3.5, 6.1.1, 7.0.0 and 7.3.1 all fail; 8.1.0 and 8.2.0 pass.
+pytest==9.2.0
+python-hcl2==8.2.0
