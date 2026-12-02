@@ -14,6 +14,11 @@ from typing import Callable, Iterable, Optional
 # without opening so many sockets that the targets see the checker as a burst of traffic.
 MAX_WORKERS = 8
 
+# One retry for a connection that never completed, and a short pause before it. A dropped
+# packet is not an outage, and the alarm fires on a single bad run.
+RETRIES = 1
+RETRY_DELAY_S = 0.5
+
 
 @dataclass
 class Target:
@@ -31,6 +36,7 @@ class CheckResult:
     status_code: Optional[int]
     latency_ms: Optional[int]
     error: Optional[str]
+    attempts: int = 1
 
 
 def parse_targets(raw: str) -> list[Target]:
@@ -63,19 +69,34 @@ def check_target(
     timeout: float = 5.0,
     opener: Callable = urllib.request.urlopen,
     clock: Callable[[], float] = time.monotonic,
+    retries: int = RETRIES,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> CheckResult:
-    """Check one URL. A target passes if the status matches and it is fast enough."""
-    start = clock()
-    status: Optional[int] = None
-    error: Optional[str] = None
-    try:
-        with opener(target.url, timeout=timeout) as resp:
-            status = resp.status
-    except urllib.error.HTTPError as exc:
-        status = exc.code
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        error = f"{type(exc).__name__}: {getattr(exc, 'reason', exc)}"
-    latency = int((clock() - start) * 1000)
+    """Check one URL. A target passes if the status matches and it is fast enough.
+
+    A connection that never completed is tried once more. The alarm fires on a single bad
+    run, so one dropped packet used to page somebody about a service that was healthy again
+    before the phone stopped buzzing. Only connection-level failures are retried: a wrong
+    status code and a slow response are answers from the server, and asking a second time
+    would hide them.
+    """
+    attempts = 0
+    while True:
+        attempts += 1
+        start = clock()
+        status: Optional[int] = None
+        error: Optional[str] = None
+        try:
+            with opener(target.url, timeout=timeout) as resp:
+                status = resp.status
+        except urllib.error.HTTPError as exc:
+            status = exc.code
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            error = f"{type(exc).__name__}: {getattr(exc, 'reason', exc)}"
+        latency = int((clock() - start) * 1000)
+        if error is None or attempts > retries:
+            break
+        sleep(RETRY_DELAY_S)
 
     ok = error is None and status == target.expected_status
     if error is None and status != target.expected_status:
@@ -83,7 +104,7 @@ def check_target(
     elif ok and latency > target.max_latency_ms:
         ok = False
         error = f"too slow: {latency} ms (limit {target.max_latency_ms} ms)"
-    return CheckResult(target.name, target.url, ok, status, latency, error)
+    return CheckResult(target.name, target.url, ok, status, latency, error, attempts)
 
 
 def run_checks(targets: Iterable[Target], max_workers: int = MAX_WORKERS, **kwargs) -> list[CheckResult]:

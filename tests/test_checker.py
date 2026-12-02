@@ -27,6 +27,10 @@ class FakeResponse:
         return False
 
 
+def no_wait(_seconds):
+    """Skip the pause between a failed connection and its retry."""
+
+
 def opener_returning(status):
     return lambda url, timeout: FakeResponse(status)
 
@@ -89,7 +93,8 @@ def test_connection_error_reported():
     def opener(url, timeout):
         raise urllib.error.URLError("refused")
 
-    r = check_target(Target("a", "http://a"), opener=opener, clock=ticking_clock(0.01))
+    # no_wait, because this test is about the message, not about the pause before the retry
+    r = check_target(Target("a", "http://a"), opener=opener, clock=ticking_clock(0.01), sleep=no_wait)
     assert not r.ok and r.status_code is None and "refused" in r.error
 
 
@@ -97,7 +102,7 @@ def test_timeout_reported():
     def opener(url, timeout):
         raise TimeoutError("timed out")
 
-    r = check_target(Target("a", "http://a"), opener=opener, clock=ticking_clock(0.01))
+    r = check_target(Target("a", "http://a"), opener=opener, clock=ticking_clock(0.01), sleep=no_wait)
     assert not r.ok and "TimeoutError" in r.error
 
 
@@ -199,7 +204,7 @@ def test_checks_overlap_instead_of_queueing():
 
     targets = [Target(f"t{i}", f"http://t{i}.invalid") for i in range(7)]
     start = _time.monotonic()
-    results = run_checks(targets, opener=hang, timeout=0.4)
+    results = run_checks(targets, opener=hang, timeout=0.4, retries=0)
     elapsed = _time.monotonic() - start
 
     assert len(results) == 7 and not any(r.ok for r in results)
@@ -229,3 +234,63 @@ def test_no_targets_is_an_empty_list():
     from healthcheck.checker import run_checks
 
     assert run_checks([]) == []
+
+
+def test_a_connection_that_never_completed_is_tried_again():
+    # The alarm fires on one bad run, so a single dropped packet used to page someone about
+    # a service that was healthy again before the phone stopped buzzing.
+    tries = []
+
+    def flaky(url, timeout):
+        tries.append(url)
+        if len(tries) == 1:
+            raise urllib.error.URLError("refused")
+        return FakeResponse(200)
+
+    r = check_target(Target("a", "http://a"), opener=flaky, clock=ticking_clock(0.01), sleep=no_wait)
+    assert r.ok and r.attempts == 2
+
+
+def test_a_wrong_status_is_not_retried():
+    # The server answered. Asking again would only hide the answer.
+    tries = []
+
+    def five_hundred(url, timeout):
+        tries.append(url)
+        raise urllib.error.HTTPError(url, 500, "boom", {}, None)
+
+    r = check_target(Target("a", "http://a"), opener=five_hundred, clock=ticking_clock(0.01), sleep=no_wait)
+    assert not r.ok and r.attempts == 1 and len(tries) == 1
+
+
+def test_a_slow_response_is_not_retried():
+    r = check_target(
+        Target("a", "http://a", max_latency_ms=5),
+        opener=opener_returning(200),
+        clock=ticking_clock(1.0),
+        sleep=no_wait,
+    )
+    assert not r.ok and "too slow" in r.error and r.attempts == 1
+
+
+def test_retrying_can_be_turned_off():
+    tries = []
+
+    def refused(url, timeout):
+        tries.append(url)
+        raise urllib.error.URLError("refused")
+
+    r = check_target(Target("a", "http://a"), opener=refused, clock=ticking_clock(0.01),
+                     retries=0, sleep=no_wait)
+    assert not r.ok and r.attempts == 1 and len(tries) == 1
+
+
+def test_a_target_that_is_down_gives_up_after_the_retry():
+    tries = []
+
+    def refused(url, timeout):
+        tries.append(url)
+        raise urllib.error.URLError("refused")
+
+    r = check_target(Target("a", "http://a"), opener=refused, clock=ticking_clock(0.01), sleep=no_wait)
+    assert not r.ok and r.attempts == 2 and len(tries) == 2
