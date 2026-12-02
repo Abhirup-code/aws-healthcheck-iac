@@ -74,3 +74,29 @@ def test_bad_targets_env_raises(monkeypatch):
     monkeypatch.setenv("REPORT_BUCKET", "b")
     with pytest.raises(ValueError):
         lambda_handler.handler({}, None, cloudwatch=FakeCW(), s3=FakeS3())
+
+
+
+def test_a_failing_run_logs_which_target_failed(env, monkeypatch, capsys):
+    """The alarm pages on a count. The log has to carry the cause."""
+    run(monkeypatch, failed=1)
+    logged = capsys.readouterr().out
+    assert "1 of 2 health checks failed" in logged
+    assert "a (http://a): boom" in logged
+
+
+def test_a_passing_run_says_so_rather_than_nothing(env, monkeypatch, capsys):
+    run(monkeypatch, failed=0)
+    assert "all 2 health checks passed" in capsys.readouterr().out
+
+
+def test_the_report_carries_the_cause_and_the_time(env, monkeypatch):
+    _, _, s3 = run(monkeypatch, failed=1)
+    body = json.loads(s3.calls[0]["Body"].decode())
+    assert "a (http://a): boom" in body["alert"]
+    assert body["checked_at"] == "2026-01-02T03:04:05+00:00"
+
+
+def test_a_clean_run_records_no_alert(env, monkeypatch):
+    _, _, s3 = run(monkeypatch, failed=0)
+    assert json.loads(s3.calls[0]["Body"].decode())["alert"] is None
