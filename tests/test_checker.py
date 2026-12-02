@@ -294,3 +294,42 @@ def test_a_target_that_is_down_gives_up_after_the_retry():
 
     r = check_target(Target("a", "http://a"), opener=refused, clock=ticking_clock(0.01), sleep=no_wait)
     assert not r.ok and r.attempts == 2 and len(tries) == 2
+
+
+@pytest.mark.parametrize("field,value", [
+    ("expected_status", "two hundred"),
+    ("max_latency_ms", "soon"),
+    ("max_latency_ms", None),
+    ("expected_status", [200]),
+])
+def test_a_bad_number_names_the_target_and_the_field(field, value):
+    # It used to be "invalid literal for int() with base 10: 'soon'", which says neither
+    # which target nor which field, in a list that usually holds ten of them.
+    raw = json.dumps([{"name": "checkout-api", "url": "https://x", field: value}])
+    with pytest.raises(ValueError) as caught:
+        parse_targets(raw)
+    message = str(caught.value)
+    assert "checkout-api" in message and field in message
+
+
+@pytest.mark.parametrize("field,value,limit", [
+    ("expected_status", 99, "between 100 and 599"),
+    ("expected_status", 600, "between 100 and 599"),
+    ("max_latency_ms", 0, "between 1 and"),
+    ("max_latency_ms", -5, "between 1 and"),
+])
+def test_a_number_outside_its_range_is_refused(field, value, limit):
+    raw = json.dumps([{"name": "api", "url": "https://x", field: value}])
+    with pytest.raises(ValueError) as caught:
+        parse_targets(raw)
+    assert limit in str(caught.value)
+
+
+def test_ordinary_targets_still_parse():
+    raw = json.dumps([
+        {"name": "a", "url": "https://a"},
+        {"name": "b", "url": "https://b", "expected_status": 301, "max_latency_ms": 500},
+    ])
+    targets = parse_targets(raw)
+    assert [t.expected_status for t in targets] == [200, 301]
+    assert [t.max_latency_ms for t in targets] == [2000, 500]

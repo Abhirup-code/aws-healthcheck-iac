@@ -53,15 +53,34 @@ def parse_targets(raw: str) -> list[Target]:
             raise ValueError(f"target {i} needs 'name' and 'url'")
         if not str(item["url"]).startswith(("http://", "https://")):
             raise ValueError(f"target {item['name']!r} url must start with http:// or https://")
+        name = str(item["name"])
         targets.append(
             Target(
-                name=str(item["name"]),
+                name=name,
                 url=str(item["url"]),
-                expected_status=int(item.get("expected_status", 200)),
-                max_latency_ms=int(item.get("max_latency_ms", 2000)),
+                expected_status=_whole(item, "expected_status", 200, name, 100, 599),
+                max_latency_ms=_whole(item, "max_latency_ms", 2000, name, 1, 24 * 60 * 60 * 1000),
             )
         )
     return targets
+
+
+def _whole(item: dict, key: str, default: int, name: str, low: int, high: int) -> int:
+    """One optional whole number from a target, or a ValueError that says which one.
+
+    int() raised its own message on anything unparseable, so a typo in one target produced
+    "invalid literal for int() with base 10: 'soon'" and left the reader to work out which
+    target, which field, and which of the two numbers it meant. These values come from a
+    Terraform variable, so the reader is usually looking at a list of ten of them.
+    """
+    value = item.get(key, default)
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"target {name!r}: {key} must be a whole number, not {value!r}") from None
+    if not low <= number <= high:
+        raise ValueError(f"target {name!r}: {key} must be between {low} and {high}, not {number}")
+    return number
 
 
 def check_target(
