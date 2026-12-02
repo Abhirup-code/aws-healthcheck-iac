@@ -112,3 +112,26 @@ def test_the_report_bucket_name_is_made_unique():
             bucket = next(iter(block["aws_s3_bucket"].values()))["bucket"]
     assert bucket is not None, "no S3 bucket found"
     assert "random_id" in str(bucket), f"bucket name needs a unique suffix: {bucket}"
+
+
+def _variable(name):
+    for block in load_all().get("variable", []):
+        if name in block:
+            return block[name]
+    raise AssertionError(f"variable {name} not found")
+
+
+@pytest.mark.parametrize("name", ["targets", "schedule_expression", "alert_email", "name_prefix"])
+def test_the_risky_variables_are_validated(name):
+    """Each of these used to apply cleanly and fail later: at the end of the apply, or in
+    the Lambda on every run afterwards. Terraform can catch all of them in a second."""
+    assert _variable(name).get("validation"), f"variable {name} accepts anything"
+
+
+def test_every_validation_explains_itself():
+    for block in load_all().get("variable", []):
+        for name, body in block.items():
+            for rule in body.get("validation", []):
+                message = clean(rule.get("error_message", ""))
+                assert message.endswith("."), f"{name}: error_message is not a sentence"
+                assert len(message) > 30, f"{name}: error_message says too little: {message!r}"
