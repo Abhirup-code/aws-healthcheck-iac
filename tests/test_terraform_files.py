@@ -77,3 +77,26 @@ def test_localstack_is_off_by_default():
             default = default[0] if isinstance(default, list) else default
             assert default is False or str(default).lower() == "false"
     assert found, "use_localstack variable not found"
+
+
+def _alarm():
+    for block in load_all().get("resource", []):
+        if "aws_cloudwatch_metric_alarm" in block:
+            return next(iter(block["aws_cloudwatch_metric_alarm"].values()))
+    raise AssertionError("no metric alarm found")
+
+
+def test_the_alarm_period_is_derived_from_the_schedule():
+    # It used to be a literal 300, the same as the schedule interval. EventBridge does not
+    # fire on CloudWatch period boundaries, so windows drifted: one got two datapoints and
+    # the next got none, and an empty window is treated as breaching. A healthy stack paged.
+    period = str(_alarm()["period"])
+    assert "local.alarm_period_seconds" in period, (
+        f"the alarm period should follow the schedule, not be hard-coded: {period}"
+    )
+
+
+def test_the_alarm_still_treats_a_silent_checker_as_a_failure():
+    alarm = _alarm()
+    assert clean(alarm["treat_missing_data"]) == "breaching"
+    assert int(alarm["evaluation_periods"]) == 1

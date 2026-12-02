@@ -118,6 +118,20 @@ resource "aws_iam_role_policy" "checker" {
 
 locals {
   metric_namespace = "CloudIacMonitoring"
+
+  # Minutes between runs, read out of the schedule expression so the alarm cannot drift away
+  # from it. A rate() in hours is converted; anything else (a cron expression) falls back to
+  # five, which is what the default schedule is.
+  schedule_minutes = (
+    can(regex("^rate\\((\\d+) minutes?\\)$", var.schedule_expression))
+    ? tonumber(regex("^rate\\((\\d+) minutes?\\)$", var.schedule_expression)[0])
+    : can(regex("^rate\\((\\d+) hours?\\)$", var.schedule_expression))
+    ? tonumber(regex("^rate\\((\\d+) hours?\\)$", var.schedule_expression)[0]) * 60
+    : 5
+  )
+
+  # Two schedule intervals, so a healthy run always lands inside the window.
+  alarm_period_seconds = local.schedule_minutes * 2 * 60
 }
 
 resource "aws_cloudwatch_log_group" "checker" {
@@ -167,15 +181,24 @@ resource "aws_lambda_permission" "events" {
 }
 
 # ---------- Alarm ----------
-# Missing data counts as breaching, so a Lambda that stops running also alerts.
+# Missing data counts as breaching, so a Lambda that stops running also alerts. That makes the
+# period the most important number here: it has to be long enough that a healthy run always
+# lands inside it. The period used to equal the schedule interval exactly, which looks tidy and
+# is wrong. EventBridge fires "about" every five minutes, not on the CloudWatch period boundary,
+# so the two drift: one window gets two datapoints and the next gets none, the empty one is
+# treated as breaching, and a perfectly healthy stack pages someone and then sends an OK email
+# when the next datapoint lands. Two intervals per window means a window is only empty when the
+# checker really has stopped. The cost is that a failure is noticed in up to ten minutes rather
+# than five, which is the right trade for an alarm people are meant to keep believing.
 resource "aws_cloudwatch_metric_alarm" "failed_checks" {
   alarm_name          = "${var.name_prefix}-failed-checks"
   alarm_description   = "One or more health checks failed, or the checker stopped reporting."
   namespace           = local.metric_namespace
   metric_name         = "FailedChecks"
   statistic           = "Maximum"
-  period              = 300
+  period              = local.alarm_period_seconds
   evaluation_periods  = 1
+  datapoints_to_alarm = 1
   threshold           = 0
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "breaching"
