@@ -148,3 +148,42 @@ def test_a_target_url_cannot_contain_whitespace():
             rules = block["targets"].get("validation", [])
     conditions = " ".join(str(r.get("condition", "")) for r in rules)
     assert "[[:space:]]" in conditions, "nothing rejects a url with a space in it"
+
+
+def lifecycle_rules():
+    for block in load_all().get("resource", []):
+        for name, body in block.get("aws_s3_bucket_lifecycle_configuration", {}).items():
+            rules = body.get("rule", [])
+            return name, rules if isinstance(rules, list) else [rules]
+    return None, []
+
+
+def test_the_bucket_has_a_lifecycle_configuration():
+    name, rules = lifecycle_rules()
+    assert name, "no lifecycle configuration on the report bucket"
+    assert rules
+
+
+def test_noncurrent_versions_are_expired_too():
+    """Versioning is enabled, so an expiration rule writes a delete marker and keeps the old
+    version for ever. Without this rule the reports were never actually deleted and the
+    bucket grew by one object every run, which is the opposite of what expire-old-reports
+    looks like it does."""
+    _, rules = lifecycle_rules()
+    assert any("noncurrent_version_expiration" in r for r in rules), (
+        "current versions expire but noncurrent ones are kept for ever"
+    )
+
+
+def test_the_delete_markers_are_cleaned_up():
+    """Expiring a current version on a versioned bucket leaves a delete marker behind."""
+    _, rules = lifecycle_rules()
+    markers = [r for r in rules
+               if str(r.get("expiration", "")).find("expired_object_delete_marker") >= 0]
+    assert markers, "nothing removes the delete markers the expiration rule creates"
+
+
+def test_versioning_is_still_on():
+    """The rules above only make sense while it is. If versioning is ever turned off, they
+    are harmless, but this test should be the thing that makes someone check."""
+    assert "aws_s3_bucket_versioning" in resource_types(load_all())

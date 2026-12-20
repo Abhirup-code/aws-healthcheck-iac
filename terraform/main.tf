@@ -53,6 +53,31 @@ resource "aws_s3_bucket_lifecycle_configuration" "reports" {
     }
   }
 
+  # Versioning is on, so "expiration" does not delete anything. It writes a delete marker and
+  # the report becomes a noncurrent version, which is kept for ever: the rule named
+  # expire-old-reports was freeing no storage at all, and the bucket grew by one object every
+  # five minutes with nothing ever leaving it. Noncurrent versions need their own rule, and the
+  # delete markers left behind by the first rule need cleaning up or they accumulate too.
+  rule {
+    id     = "expire-noncurrent-reports"
+    status = "Enabled"
+    filter {
+      prefix = "reports/"
+    }
+    noncurrent_version_expiration {
+      noncurrent_days = 7
+    }
+  }
+
+  rule {
+    id     = "clean-up-delete-markers"
+    status = "Enabled"
+    filter {}
+    expiration {
+      expired_object_delete_marker = true
+    }
+  }
+
   rule {
     id     = "abort-incomplete-uploads"
     status = "Enabled"
