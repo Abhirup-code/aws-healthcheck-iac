@@ -22,8 +22,9 @@ variable "targets" {
   type = list(object({
     name            = string
     url             = string
-    expected_status = optional(number, 200)
-    max_latency_ms  = optional(number, 2000)
+    expected_status  = optional(number, 200)
+    max_latency_ms   = optional(number, 2000)
+    follow_redirects = optional(bool, true)
   }))
   default = [
     { name = "example", url = "https://example.com" },
@@ -69,6 +70,16 @@ variable "targets" {
   validation {
     condition     = alltrue([for t in var.targets : t.max_latency_ms >= 1])
     error_message = "max_latency_ms must be at least 1; zero makes every check fail as too slow."
+  }
+
+  validation {
+    # Redirects are followed by default, so the 3xx is resolved before anything compares the
+    # status and the check could never pass. Expecting one means you want to see it.
+    condition = alltrue([
+      for t in var.targets :
+      t.expected_status < 300 || t.expected_status >= 400 || !t.follow_redirects
+    ])
+    error_message = "a target expecting a 3xx must set follow_redirects = false, or the redirect is followed and the check can never see the status it is waiting for."
   }
 }
 

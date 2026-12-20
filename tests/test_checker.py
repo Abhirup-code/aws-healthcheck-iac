@@ -430,3 +430,73 @@ class TestTheTerraformConstantsStillMatch:
                                + RETRIES * RETRY_DELAY_S)
             derived = min(900, math.ceil(worst) + 10)
             assert derived >= worst, f"{targets} targets: {derived}s does not cover {worst}s"
+
+
+class TestRedirects:
+    """urllib follows 3xx by default, which made a redirect invisible in two ways: a target
+    that started bouncing somewhere else reported the 200 it eventually reached, under the
+    URL nobody is serving any more, and expected_status = 301 could never pass because the
+    redirect was resolved before anything compared the code."""
+
+    @pytest.fixture
+    def server(self):
+        class H(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/redirect":
+                    self.send_response(301)
+                    self.send_header("Location", "/ok")
+                    self.end_headers()
+                else:
+                    self.send_response(200)
+                    self.send_header("Content-Length", "2")
+                    self.end_headers()
+                    self.wfile.write(b"ok")
+
+            def log_message(self, *a):
+                pass
+
+        srv = HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        yield f"http://127.0.0.1:{srv.server_address[1]}"
+        srv.shutdown()
+
+    def test_a_followed_redirect_records_where_it_landed(self, server):
+        result = check_target(Target("r", f"{server}/redirect"))
+        assert result.ok is True
+        assert result.status_code == 200
+        assert result.final_url.endswith("/ok")
+
+    def test_a_direct_answer_records_no_redirect(self, server):
+        """So a report with nothing here really did reach the URL it names."""
+        assert check_target(Target("r", f"{server}/ok")).final_url is None
+
+    def test_expecting_a_redirect_works_when_it_is_not_followed(self, server):
+        result = check_target(Target("r", f"{server}/redirect", expected_status=301,
+                                     follow_redirects=False))
+        assert result.ok is True
+        assert result.status_code == 301
+
+    def test_expecting_a_redirect_while_following_it_explains_itself(self, server):
+        """It still fails, but the error now says why rather than leaving you to guess."""
+        result = check_target(Target("r", f"{server}/redirect", expected_status=301))
+        assert result.ok is False
+        assert "followed a redirect to" in result.error
+
+    def test_not_following_does_not_break_an_ordinary_check(self, server):
+        result = check_target(Target("r", f"{server}/ok", follow_redirects=False))
+        assert result.ok is True
+        assert result.final_url is None
+
+    def test_the_flag_is_parsed_and_defaults_to_true(self):
+        raw = json.dumps([
+            {"name": "a", "url": "http://a.example/"},
+            {"name": "b", "url": "http://b.example/", "follow_redirects": False},
+        ])
+        a, b = parse_targets(raw)
+        assert a.follow_redirects is True
+        assert b.follow_redirects is False
+
+    def test_a_non_boolean_flag_names_the_target(self):
+        raw = json.dumps([{"name": "a", "url": "http://a.example/", "follow_redirects": "yes"}])
+        with pytest.raises(ValueError, match="'a'.*follow_redirects"):
+            parse_targets(raw)

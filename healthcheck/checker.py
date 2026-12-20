@@ -27,6 +27,11 @@ class Target:
     url: str
     expected_status: int = 200
     max_latency_ms: int = 2000
+    # Whether to follow 3xx. urllib follows by default, which makes a redirect invisible: a
+    # target that now bounces to a login page or a parked domain reports the 200 it reached,
+    # under the URL you asked for. It also makes expected_status = 301 impossible to satisfy,
+    # because the redirect is resolved before anything compares the code.
+    follow_redirects: bool = True
 
 
 @dataclass
@@ -38,6 +43,9 @@ class CheckResult:
     latency_ms: Optional[int]
     error: Optional[str]
     attempts: int = 1
+    # Where the check actually ended up, when that is not where it started. None means no
+    # redirect was followed, so a report that says nothing here really did reach the URL named.
+    final_url: Optional[str] = None
 
 
 def parse_targets(raw: str) -> list[Target]:
@@ -61,6 +69,7 @@ def parse_targets(raw: str) -> list[Target]:
                 url=str(item["url"]),
                 expected_status=_whole(item, "expected_status", 200, name, 100, 599),
                 max_latency_ms=_whole(item, "max_latency_ms", 2000, name, 1, 24 * 60 * 60 * 1000),
+                follow_redirects=_flag(item, "follow_redirects", True, name),
             )
         )
     return targets
@@ -84,10 +93,31 @@ def _whole(item: dict, key: str, default: int, name: str, low: int, high: int) -
     return number
 
 
+def _flag(item: dict, key: str, default: bool, name: str) -> bool:
+    """One optional true/false from a target, or a ValueError that says which one."""
+    value = item.get(key, default)
+    if isinstance(value, bool):
+        return value
+    raise ValueError(f"target {name!r}: {key} must be true or false, not {value!r}")
+
+
+class _NoRedirects(urllib.request.HTTPRedirectHandler):
+    """Hands the 3xx back instead of chasing it."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _opener_for(target: Target) -> Callable:
+    if target.follow_redirects:
+        return urllib.request.urlopen
+    return urllib.request.build_opener(_NoRedirects).open
+
+
 def check_target(
     target: Target,
     timeout: float = 5.0,
-    opener: Callable = urllib.request.urlopen,
+    opener: Optional[Callable] = None,
     clock: Callable[[], float] = time.monotonic,
     retries: int = RETRIES,
     sleep: Callable[[float], None] = time.sleep,
@@ -100,16 +130,24 @@ def check_target(
     status code and a slow response are answers from the server, and asking a second time
     would hide them.
     """
+    fetch = opener or _opener_for(target)
     attempts = 0
     while True:
         attempts += 1
         start = clock()
         status: Optional[int] = None
         error: Optional[str] = None
+        landed: Optional[str] = None
         fatal = False
         try:
-            with opener(target.url, timeout=timeout) as resp:
+            with fetch(target.url, timeout=timeout) as resp:
                 status = resp.status
+                # Where the response actually came from. urllib follows redirects by
+                # default, so without this a target that started bouncing to a login page
+                # reported a healthy 200 under the URL nobody is serving any more.
+                reached = getattr(resp, "url", None) or getattr(resp, "geturl", lambda: None)()
+                if reached and reached != target.url:
+                    landed = reached
         except urllib.error.HTTPError as exc:
             status = exc.code
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
@@ -131,10 +169,12 @@ def check_target(
     ok = error is None and status == target.expected_status
     if error is None and status != target.expected_status:
         error = f"expected status {target.expected_status}, got {status}"
+        if landed:
+            error += f" (followed a redirect to {landed})"
     elif ok and latency > target.max_latency_ms:
         ok = False
         error = f"too slow: {latency} ms (limit {target.max_latency_ms} ms)"
-    return CheckResult(target.name, target.url, ok, status, latency, error, attempts)
+    return CheckResult(target.name, target.url, ok, status, latency, error, attempts, landed)
 
 
 def run_checks(targets: Iterable[Target], max_workers: int = MAX_WORKERS, **kwargs) -> list[CheckResult]:
