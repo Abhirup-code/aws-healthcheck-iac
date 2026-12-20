@@ -500,3 +500,57 @@ class TestRedirects:
         raw = json.dumps([{"name": "a", "url": "http://a.example/", "follow_redirects": "yes"}])
         with pytest.raises(ValueError, match="'a'.*follow_redirects"):
             parse_targets(raw)
+
+
+class TestTheUserAgent:
+    """urllib's default is "Python-urllib/3.x", which plenty of CDNs and WAFs answer with a
+    403 or a challenge page. The checker then reports a healthy service as failing every
+    five minutes, and the report only says the status was 403."""
+
+    @pytest.fixture
+    def seen(self):
+        agents = []
+
+        class H(BaseHTTPRequestHandler):
+            def do_GET(self):
+                agents.append(self.headers.get("User-Agent"))
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+            def log_message(self, *a):
+                pass
+
+        srv = HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        yield f"http://127.0.0.1:{srv.server_address[1]}", agents
+        srv.shutdown()
+
+    def test_it_does_not_say_python_urllib(self, seen):
+        url, agents = seen
+        check_target(Target("a", url))
+        assert agents and "Python-urllib" not in agents[0]
+
+    def test_it_says_what_this_is(self, seen):
+        url, agents = seen
+        check_target(Target("a", url))
+        assert agents[0].startswith("aws-healthcheck-iac/")
+
+    def test_it_can_be_traced_back_to_the_project(self, seen):
+        """Whoever reads the target's access log should be able to find out what this is."""
+        url, agents = seen
+        check_target(Target("a", url))
+        assert "https://" in agents[0]
+
+    def test_the_no_redirect_opener_sends_it_too(self, seen):
+        url, agents = seen
+        check_target(Target("a", url, follow_redirects=False))
+        assert "Python-urllib" not in agents[0]
+
+    def test_only_one_user_agent_is_sent(self, seen):
+        """addheaders replaces urllib's default rather than appending a second header."""
+        url, agents = seen
+        check_target(Target("a", url))
+        assert agents[0].count("Python-urllib") == 0
+        assert len(agents) == 1

@@ -20,6 +20,14 @@ MAX_WORKERS = 8
 RETRIES = 1
 RETRY_DELAY_S = 0.5
 
+# urllib sends "Python-urllib/3.x", which a good many CDNs and WAFs answer with 403 or a
+# challenge page on sight. The checker then reports a perfectly healthy service as failing,
+# every five minutes, and the only way to find out why is to read the report and notice the
+# status is 403 rather than the 200 the site gives a browser. Saying what this is also gives
+# whoever reads the target's access log something better than an anonymous robot hitting one
+# URL at a fixed interval.
+USER_AGENT = "aws-healthcheck-iac/1.0 (+https://github.com/Abhirup-code/aws-healthcheck-iac)"
+
 
 @dataclass
 class Target:
@@ -109,9 +117,11 @@ class _NoRedirects(urllib.request.HTTPRedirectHandler):
 
 
 def _opener_for(target: Target) -> Callable:
-    if target.follow_redirects:
-        return urllib.request.urlopen
-    return urllib.request.build_opener(_NoRedirects).open
+    opener = (urllib.request.build_opener() if target.follow_redirects
+              else urllib.request.build_opener(_NoRedirects))
+    # addheaders replaces urllib's default User-Agent rather than adding a second one.
+    opener.addheaders = [("User-Agent", USER_AGENT)]
+    return opener.open
 
 
 def check_target(
