@@ -4,10 +4,14 @@ import threading
 import time
 import urllib.error
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 
 import pytest
 
 from healthcheck.checker import (
+    MAX_WORKERS,
+    RETRIES,
+    RETRY_DELAY_S,
     Target,
     build_alert_text,
     check_target,
@@ -383,3 +387,46 @@ class TestAMalformedUrl:
                              opener=opener, clock=ticking_clock(0.001), sleep=no_wait)
         assert len(results) == 2
         assert all(not r.ok for r in results)
+
+
+class TestTheTerraformConstantsStillMatch:
+    """terraform/main.tf derives the Lambda timeout from these four numbers. If they drift,
+    the derivation is quietly wrong and the function is killed mid-run again, which is the
+    failure it was added to prevent."""
+
+    @staticmethod
+    def tf_locals():
+        import re
+        text = (Path(__file__).resolve().parent.parent / "terraform" / "main.tf").read_text()
+        found = {}
+        for key in ("check_timeout_seconds", "check_retry_delay_seconds",
+                    "check_max_workers", "check_retries"):
+            match = re.search(rf"^\s*{key}\s*=\s*([0-9.]+)\s*$", text, re.MULTILINE)
+            assert match, f"terraform/main.tf has no local named {key}"
+            found[key] = float(match.group(1))
+        return found
+
+    def test_max_workers_agrees(self):
+        assert self.tf_locals()["check_max_workers"] == MAX_WORKERS
+
+    def test_retries_agrees(self):
+        assert self.tf_locals()["check_retries"] == RETRIES
+
+    def test_retry_delay_agrees(self):
+        assert self.tf_locals()["check_retry_delay_seconds"] == RETRY_DELAY_S
+
+    def test_the_default_check_timeout_agrees(self):
+        import inspect
+        default = inspect.signature(check_target).parameters["timeout"].default
+        assert self.tf_locals()["check_timeout_seconds"] == default
+
+    def test_the_derived_timeout_covers_the_worst_case(self):
+        """The arithmetic the Terraform does, done here against the real constants."""
+        import math
+        tf = self.tf_locals()
+        for targets in (1, 8, 16, 17, 40, 100):
+            batches = math.ceil(targets / MAX_WORKERS)
+            worst = batches * ((RETRIES + 1) * tf["check_timeout_seconds"]
+                               + RETRIES * RETRY_DELAY_S)
+            derived = min(900, math.ceil(worst) + 10)
+            assert derived >= worst, f"{targets} targets: {derived}s does not cover {worst}s"

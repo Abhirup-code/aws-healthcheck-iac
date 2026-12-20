@@ -166,6 +166,34 @@ locals {
 
   # Two schedule intervals, so a healthy run always lands inside the window.
   alarm_period_seconds = local.schedule_minutes * 2 * 60
+
+  # These four mirror the constants in healthcheck/checker.py. tests/test_checker.py asserts
+  # they still agree, because the point of deriving the timeout is lost if the numbers drift.
+  check_timeout_seconds     = 5
+  check_retry_delay_seconds = 0.5
+  check_max_workers         = 8
+  check_retries             = 1
+
+  # The checker runs eight at a time and retries a failed connection once, so the worst case
+  # is one batch after another, each one timing out twice with a pause between.
+  #
+  # This used to be a fixed 30 seconds with a comment claiming eight workers kept any sensible
+  # list inside it. That was true before the retry went in and nobody redid the arithmetic: the
+  # retry roughly doubled the worst case, and from seventeen targets up a run where everything
+  # is unreachable is killed by the timeout. A killed function publishes no metric and writes
+  # no report, so the one run with the most to say says nothing, and the alarm fires on missing
+  # data with nothing behind it to read. Deriving it means adding targets cannot quietly
+  # reintroduce that.
+  check_batches = ceil(length(var.targets) / local.check_max_workers)
+  worst_case_seconds = local.check_batches * (
+    (local.check_retries + 1) * local.check_timeout_seconds
+    + local.check_retries * local.check_retry_delay_seconds
+  )
+  # Cold start, boto3 import, the metric call and the S3 write. Generous on purpose: the cost
+  # of a timeout that is too long is a slower failure, and the cost of one that is too short is
+  # no data at all.
+  lambda_overhead_seconds = 10
+  lambda_timeout_seconds  = min(900, ceil(local.worst_case_seconds) + local.lambda_overhead_seconds)
 }
 
 resource "aws_cloudwatch_log_group" "checker" {
@@ -180,8 +208,17 @@ resource "aws_lambda_function" "checker" {
   handler          = "lambda_handler.handler"
   filename         = data.archive_file.checker.output_path
   source_code_hash = data.archive_file.checker.output_base64sha256
-  timeout          = 30
+  timeout          = local.lambda_timeout_seconds
   memory_size      = 128
+
+  lifecycle {
+    precondition {
+      # A run that outlasts its schedule overlaps the next one, and two checkers publishing
+      # the same metric in the same window makes the alarm unreadable.
+      condition     = local.lambda_timeout_seconds < local.schedule_minutes * 60
+      error_message = "Too many targets for this schedule: the worst case run would outlast the gap between runs. Check fewer URLs, or use a slower schedule_expression."
+    }
+  }
 
   environment {
     variables = {
