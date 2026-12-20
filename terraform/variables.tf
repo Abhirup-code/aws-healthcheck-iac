@@ -20,8 +20,8 @@ variable "name_prefix" {
 variable "targets" {
   description = "URLs to check. expected_status and max_latency_ms are optional."
   type = list(object({
-    name            = string
-    url             = string
+    name             = string
+    url              = string
     expected_status  = optional(number, 200)
     max_latency_ms   = optional(number, 2000)
     follow_redirects = optional(bool, true)
