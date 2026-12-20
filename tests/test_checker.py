@@ -5,6 +5,7 @@ import time
 import urllib.error
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
@@ -90,7 +91,11 @@ def test_http_error_is_a_status_not_a_crash():
 
 
 def test_expected_non_200_status_passes():
-    r = check_target(Target("a", "http://a", expected_status=404), opener=opener_returning(404), clock=ticking_clock(0.01))
+    r = check_target(
+        Target("a", "http://a", expected_status=404),
+        opener=opener_returning(404),
+        clock=ticking_clock(0.01),
+    )
     assert r.ok
 
 
@@ -349,7 +354,7 @@ class TestAMalformedUrl:
     no report: one typo in the targets variable and nothing was checked at all.
     """
 
-    BAD = ["http://exa mple.com/", "http://a b.com/", "http://[bad"]
+    BAD: ClassVar[list[str]] = ["http://exa mple.com/", "http://a b.com/", "http://[bad"]
 
     @pytest.mark.parametrize("url", BAD)
     def test_it_is_reported_as_a_failure(self, url):
@@ -498,7 +503,7 @@ class TestRedirects:
 
     def test_a_non_boolean_flag_names_the_target(self):
         raw = json.dumps([{"name": "a", "url": "http://a.example/", "follow_redirects": "yes"}])
-        with pytest.raises(ValueError, match="'a'.*follow_redirects"):
+        with pytest.raises(ValueError, match=r"'a'.*follow_redirects"):
             parse_targets(raw)
 
 

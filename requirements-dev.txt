@@ -8,3 +8,4 @@
 # tests. Measured: 4.3.5, 6.1.1, 7.0.0 and 7.3.1 all fail; 8.1.0 and 8.2.0 pass.
 pytest==9.2.0
 python-hcl2==8.2.0
+ruff==0.14.5

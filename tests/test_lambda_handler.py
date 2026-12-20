@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 
@@ -25,14 +25,18 @@ class FakeS3:
 
 @pytest.fixture
 def env(monkeypatch):
-    monkeypatch.setenv("TARGETS", json.dumps([{"name": "a", "url": "http://a"}, {"name": "b", "url": "http://b"}]))
+    monkeypatch.setenv(
+        "TARGETS",
+        json.dumps([{"name": "a", "url": "http://a"}, {"name": "b", "url": "http://b"}]),
+    )
     monkeypatch.setenv("REPORT_BUCKET", "my-bucket")
     monkeypatch.setenv("METRIC_NAMESPACE", "TestNS")
 
 
 def fake_results(failed):
     return lambda targets: [
-        CheckResult(t.name, t.url, ok=(i >= failed), status_code=200, latency_ms=5, error=None if i >= failed else "boom")
+        CheckResult(t.name, t.url, ok=(i >= failed), status_code=200, latency_ms=5,
+                    error=None if i >= failed else "boom")
         for i, t in enumerate(targets)
     ]
 
@@ -40,7 +44,8 @@ def fake_results(failed):
 def run(monkeypatch, failed):
     monkeypatch.setattr(lambda_handler, "run_checks", fake_results(failed))
     cw, s3 = FakeCW(), FakeS3()
-    out = lambda_handler.handler({}, None, cloudwatch=cw, s3=s3, now=datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc))
+    out = lambda_handler.handler({}, None, cloudwatch=cw, s3=s3,
+                                 now=datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC))
     return out, cw, s3
 
 
@@ -55,7 +60,7 @@ def test_publishes_failed_count_metric(env, monkeypatch):
 
 def test_zero_failures_still_publishes_metric(env, monkeypatch):
     # The alarm treats missing data as breaching, so a healthy run must still report 0.
-    out, cw, _ = run(monkeypatch, failed=0)
+    _, cw, _ = run(monkeypatch, failed=0)
     values = {m["MetricName"]: m["Value"] for m in cw.calls[0]["MetricData"]}
     assert values["FailedChecks"] == 0
 

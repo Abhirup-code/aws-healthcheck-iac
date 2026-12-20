@@ -1,0 +1,10 @@
+# Matches the other repositories in this portfolio, so the same mistake is not a warning in
+# one and invisible in another.
+line-length = 110
+target-version = "py312"
+
+[lint]
+# Beyond the defaults: import order (I), modern syntax (UP), likely bugs (B), comprehension
+# and loop clarity (C4, SIM, RUF), and naive datetimes (DTZ), which matter here because the
+# report is stamped with one.
+select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM", "RUF", "DTZ"]

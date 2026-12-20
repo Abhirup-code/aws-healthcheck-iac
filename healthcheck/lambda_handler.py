@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 try:  # package import (tests)
     from .checker import build_alert_text, parse_targets, run_checks, summarize
@@ -44,7 +44,7 @@ def handler(event, context, cloudwatch=None, s3=None, now=None):
 
     results = run_checks(targets)
     summary = summarize(results)
-    moment = now or datetime.now(timezone.utc)
+    moment = now or datetime.now(UTC)
     stamp = moment.strftime("%Y-%m-%dT%H-%M-%SZ")
     summary["checked_at"] = moment.isoformat()
 

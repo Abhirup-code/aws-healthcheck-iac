@@ -32,6 +32,9 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements-dev.txt
+      # The Terraform is linted by fmt and scanned by checkov. Nothing looked at the Python
+      # at all, so the two modules the whole stack runs on were the least checked files here.
+      - run: ruff check .
       - run: python -m pytest -q
 
   terraform:

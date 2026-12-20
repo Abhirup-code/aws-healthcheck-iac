@@ -40,6 +40,7 @@ tests/         checker, Lambda handler, the Terraform files, the CI workflow
 ```
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
+ruff check .
 python -m pytest -q
 ```
 

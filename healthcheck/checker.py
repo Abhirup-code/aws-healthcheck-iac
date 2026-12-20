@@ -6,9 +6,9 @@ import json
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
-from typing import Callable, Iterable, Optional
 
 # Checks are network waits, so they overlap well even on a 128 MB Lambda. Eight at a time is
 # enough to keep the worst case inside the function timeout for any sensible target list,
@@ -47,13 +47,13 @@ class CheckResult:
     name: str
     url: str
     ok: bool
-    status_code: Optional[int]
-    latency_ms: Optional[int]
-    error: Optional[str]
+    status_code: int | None
+    latency_ms: int | None
+    error: str | None
     attempts: int = 1
     # Where the check actually ended up, when that is not where it started. None means no
     # redirect was followed, so a report that says nothing here really did reach the URL named.
-    final_url: Optional[str] = None
+    final_url: str | None = None
 
 
 def parse_targets(raw: str) -> list[Target]:
@@ -127,7 +127,7 @@ def _opener_for(target: Target) -> Callable:
 def check_target(
     target: Target,
     timeout: float = 5.0,
-    opener: Optional[Callable] = None,
+    opener: Callable | None = None,
     clock: Callable[[], float] = time.monotonic,
     retries: int = RETRIES,
     sleep: Callable[[float], None] = time.sleep,
@@ -145,9 +145,9 @@ def check_target(
     while True:
         attempts += 1
         start = clock()
-        status: Optional[int] = None
-        error: Optional[str] = None
-        landed: Optional[str] = None
+        status: int | None = None
+        error: str | None = None
+        landed: str | None = None
         fatal = False
         try:
             with fetch(target.url, timeout=timeout) as resp:
@@ -212,7 +212,7 @@ def summarize(results: list[CheckResult]) -> dict:
     }
 
 
-def build_alert_text(results: list[CheckResult]) -> Optional[str]:
+def build_alert_text(results: list[CheckResult]) -> str | None:
     """Plain-text alert body, or None when everything passed."""
     failed = [r for r in results if not r.ok]
     if not failed:
