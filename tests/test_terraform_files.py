@@ -135,3 +135,16 @@ def test_every_validation_explains_itself():
                 message = clean(rule.get("error_message", ""))
                 assert message.endswith("."), f"{name}: error_message is not a sentence"
                 assert len(message) > 30, f"{name}: error_message says too little: {message!r}"
+
+
+def test_a_target_url_cannot_contain_whitespace():
+    """A scheme is not enough. "http://exa mple.com" passes the scheme check and the
+    checker's own parsing, then raises InvalidURL at request time. The checker survives it
+    now, but a URL nobody can fetch belongs in a plan error rather than in an alert."""
+    merged = load_all()
+    rules = []
+    for block in merged.get("variable", []):
+        if "targets" in block:
+            rules = block["targets"].get("validation", [])
+    conditions = " ".join(str(r.get("condition", "")) for r in rules)
+    assert "[[:space:]]" in conditions, "nothing rejects a url with a space in it"

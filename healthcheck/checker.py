@@ -1,6 +1,7 @@
 """Core health-check logic. Standard library only, so it runs anywhere."""
 from __future__ import annotations
 
+import http.client
 import json
 import time
 import urllib.error
@@ -105,6 +106,7 @@ def check_target(
         start = clock()
         status: Optional[int] = None
         error: Optional[str] = None
+        fatal = False
         try:
             with opener(target.url, timeout=timeout) as resp:
                 status = resp.status
@@ -112,8 +114,17 @@ def check_target(
             status = exc.code
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             error = f"{type(exc).__name__}: {getattr(exc, 'reason', exc)}"
+        except (http.client.HTTPException, ValueError) as exc:
+            # A URL urllib will not even attempt. A space in the host raises
+            # http.client.InvalidURL and a broken IPv6 literal raises ValueError, and neither
+            # is an OSError, so neither was caught: the exception came out of the worker,
+            # through pool.map, and ended the whole run. One typo in one entry of the targets
+            # variable meant every other target went unchecked and no report was written.
+            # Not retried, because the URL will be just as malformed half a second later.
+            error = f"{type(exc).__name__}: {exc}"
+            fatal = True
         latency = int((clock() - start) * 1000)
-        if error is None or attempts > retries:
+        if error is None or fatal or attempts > retries:
             break
         sleep(RETRY_DELAY_S)
 

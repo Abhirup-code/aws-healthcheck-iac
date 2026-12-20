@@ -1,3 +1,4 @@
+import http.client
 import json
 import threading
 import time
@@ -333,3 +334,52 @@ def test_ordinary_targets_still_parse():
     targets = parse_targets(raw)
     assert [t.expected_status for t in targets] == [200, 301]
     assert [t.max_latency_ms for t in targets] == [2000, 500]
+
+
+class TestAMalformedUrl:
+    """One unfetchable URL must not take the other targets with it.
+
+    http.client.InvalidURL and the ValueError from a broken IPv6 literal are not OSError
+    subclasses, so neither was caught. The exception left the worker, came back out of
+    pool.map, and ended run_checks, which meant the handler published no metric and wrote
+    no report: one typo in the targets variable and nothing was checked at all.
+    """
+
+    BAD = ["http://exa mple.com/", "http://a b.com/", "http://[bad"]
+
+    @pytest.mark.parametrize("url", BAD)
+    def test_it_is_reported_as_a_failure(self, url):
+        result = check_target(Target("typo", url), timeout=1)
+        assert result.ok is False
+        assert result.error
+        assert result.status_code is None
+
+    @pytest.mark.parametrize("url", BAD)
+    def test_it_is_not_retried(self, url):
+        """It will be just as malformed half a second later."""
+        slept = []
+        check_target(Target("typo", url), timeout=1, sleep=slept.append)
+        assert slept == []
+
+    def test_the_other_targets_still_run(self):
+        def opener(url, timeout=None):
+            if " " in url:
+                raise http.client.InvalidURL(f"URL can't contain control characters. {url!r}")
+            return FakeResponse(200)
+
+        targets = [Target("good", "http://good.example/"),
+                   Target("typo", "http://exa mple.com/"),
+                   Target("also-good", "http://fine.example/")]
+        results = run_checks(targets, opener=opener, clock=ticking_clock(0.001), sleep=no_wait)
+        assert [r.name for r in results] == ["good", "typo", "also-good"]
+        assert [r.ok for r in results] == [True, False, True]
+
+    def test_the_run_does_not_raise(self):
+        """The failure mode that mattered: run_checks itself blowing up."""
+        def opener(url, timeout=None):
+            raise ValueError("Invalid IPv6 URL")
+
+        results = run_checks([Target("a", "http://[bad"), Target("b", "http://[worse")],
+                             opener=opener, clock=ticking_clock(0.001), sleep=no_wait)
+        assert len(results) == 2
+        assert all(not r.ok for r in results)

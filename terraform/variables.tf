@@ -43,6 +43,15 @@ variable "targets" {
   }
 
   validation {
+    # A scheme is not enough. "http://exa mple.com" passes the check above and passes the
+    # checker's own parsing, then raises http.client.InvalidURL at request time, which is not
+    # an OSError and so took down the whole run. The checker now reports it as one failed
+    # target, but a URL nobody can fetch belongs in a plan error, not in an alert at 3am.
+    condition     = alltrue([for t in var.targets : !can(regex("[[:space:]]", t.url))])
+    error_message = "a target url cannot contain spaces or other whitespace; check for a typo or a line break pasted into the list."
+  }
+
+  validation {
     condition     = alltrue([for t in var.targets : trimspace(t.name) != ""])
     error_message = "every target needs a name; it is what the alert and the report call it."
   }
